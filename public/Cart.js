@@ -90,6 +90,12 @@ form.addEventListener("submit", function (event) {
 		items[input.closest("tr").id] = Number(input.value);
 	});
 
+	if (!window.ranUser) {
+		message.textContent = "Please log in first. Taking you to the login page...";
+		setTimeout(function () { window.location.href = "login.html?next=cart.html"; }, 1200);
+		return;
+	}
+
 	submitBtn.disabled = true;
 	message.textContent = "Placing your order...";
 
@@ -104,6 +110,11 @@ form.addEventListener("submit", function (event) {
 		})
 	})
 		.then(function (res) {
+			if (res.status === 401) {
+				window.ranUser = null;
+				window.location.href = "login.html?next=cart.html";
+				throw new Error("Please log in first.");
+			}
 			return res.json().then(function (data) {
 				if (!res.ok) { throw new Error(data.error || "Something went wrong."); }
 				return data;
@@ -134,3 +145,12 @@ form.addEventListener("reset", function () {
 
 loadSavedCart();
 updateTotals();
+
+// Login is required to order: show a note for guests, prefill the name for customers
+window.authReady.then(function (user) {
+	if (!user) {
+		document.getElementById("login-note").style.display = "block";
+	} else if (!document.getElementById("name").value) {
+		document.getElementById("name").value = user.name;
+	}
+});
