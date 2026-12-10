@@ -3,9 +3,13 @@ require("dotenv").config();
 const express = require("express");
 const path = require("path");
 const mysql = require("mysql2/promise");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const cookieParser = require("cookie-parser");
 
 const app = express();
 app.use(express.json());
+app.use(cookieParser());
 app.use(express.static(path.join(__dirname, "public")));
 
 // Railway gives MYSQL_URL to services that reference the MySQL database.
@@ -31,8 +35,139 @@ function text(value, max) {
 	return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
-// Place an order
-app.post("/api/orders", async (req, res) => {
+
+// ---------- Authentication (customers + admin) ----------
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) { console.warn("JWT_SECRET is not set. Set it before going live."); }
+const SECRET = JWT_SECRET || "dev-only-secret";
+
+function setLoginCookie(res, user) {
+	const token = jwt.sign({ id: user.id, role: user.role, name: user.full_name }, SECRET, { expiresIn: "7d" });
+	res.cookie("token", token, {
+		httpOnly: true,
+		sameSite: "lax",
+		secure: process.env.NODE_ENV === "production",
+		maxAge: 7 * 24 * 60 * 60 * 1000,
+	});
+}
+
+function readUser(req) {
+	try { return jwt.verify(req.cookies.token, SECRET); } catch (e) { return null; }
+}
+
+function requireLogin(req, res, next) {
+	const user = readUser(req);
+	if (!user) { return res.status(401).json({ error: "Please log in first." }); }
+	req.user = user;
+	next();
+}
+
+function requireAdmin(req, res, next) {
+	const user = readUser(req);
+	if (!user || user.role !== "admin") { return res.status(403).json({ error: "Admins only." }); }
+	req.user = user;
+	next();
+}
+
+// Create the admin account from env vars the first time the server starts
+async function seedAdmin() {
+	const email = process.env.ADMIN_EMAIL;
+	const password = process.env.ADMIN_PASSWORD;
+	if (!email || !password) { return; }
+	try {
+		const [rows] = await pool.execute("SELECT id FROM users WHERE role = 'admin' LIMIT 1");
+		if (rows.length === 0) {
+			const hash = await bcrypt.hash(password, 10);
+			await pool.execute(
+				"INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, 'admin')",
+				["Admin", email.toLowerCase(), hash]
+			);
+			console.log("Admin account created for " + email);
+		}
+	} catch (err) {
+		console.error("Could not seed admin (did you run schema_auth.sql?):", err.message);
+	}
+}
+
+app.post("/api/register", async (req, res) => {
+	const name = text(req.body.name, 100);
+	const email = text(req.body.email, 150).toLowerCase();
+	const password = typeof req.body.password === "string" ? req.body.password : "";
+
+	if (!name || !email.includes("@") || password.length < 8) {
+		return res.status(400).json({ error: "Enter your name, a valid email, and a password of at least 8 characters." });
+	}
+	try {
+		const hash = await bcrypt.hash(password, 10);
+		const [result] = await pool.execute(
+			"INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, 'customer')",
+			[name, email, hash]
+		);
+		setLoginCookie(res, { id: result.insertId, role: "customer", full_name: name });
+		res.json({ role: "customer", name });
+	} catch (err) {
+		if (err.code === "ER_DUP_ENTRY") {
+			return res.status(409).json({ error: "That email is already registered. Try logging in." });
+		}
+		console.error("Register failed:", err);
+		res.status(500).json({ error: "Could not create your account. Please try again." });
+	}
+});
+
+app.post("/api/login", async (req, res) => {
+	const email = text(req.body.email, 150).toLowerCase();
+	const password = typeof req.body.password === "string" ? req.body.password : "";
+	try {
+		const [rows] = await pool.execute("SELECT * FROM users WHERE email = ?", [email]);
+		const user = rows[0];
+		const ok = user && await bcrypt.compare(password, user.password_hash);
+		if (!ok) { return res.status(401).json({ error: "Wrong email or password." }); }
+		setLoginCookie(res, user);
+		res.json({ role: user.role, name: user.full_name });
+	} catch (err) {
+		console.error("Login failed:", err);
+		res.status(500).json({ error: "Could not log you in. Please try again." });
+	}
+});
+
+app.post("/api/logout", (req, res) => {
+	res.clearCookie("token");
+	res.json({ ok: true });
+});
+
+app.get("/api/me", (req, res) => {
+	const user = readUser(req);
+	if (!user) { return res.status(401).json({ error: "Not logged in." }); }
+	res.json({ id: user.id, role: user.role, name: user.name });
+});
+
+// Admin: view orders and contact messages
+app.get("/api/admin/orders", requireAdmin, async (req, res) => {
+	try {
+		const [rows] = await pool.execute(
+			"SELECT id, full_name, phone, address, total, user_id FROM orders ORDER BY id DESC LIMIT 200"
+		);
+		res.json(rows);
+	} catch (err) {
+		console.error(err);
+		res.status(500).json({ error: "Could not load orders." });
+	}
+});
+
+app.get("/api/admin/messages", requireAdmin, async (req, res) => {
+	try {
+		const [rows] = await pool.execute(
+			"SELECT id, name, email, subject, message FROM contact_messages ORDER BY id DESC LIMIT 200"
+		);
+		res.json(rows);
+	} catch (err) {
+		console.error(err);
+		res.status(500).json({ error: "Could not load messages." });
+	}
+});
+
+// Place an order (login required)
+app.post("/api/orders", requireLogin, async (req, res) => {
 	const name = text(req.body.name, 100);
 	const phone = text(req.body.phone, 30);
 	const address = text(req.body.address, 1000);
@@ -60,8 +195,8 @@ app.post("/api/orders", async (req, res) => {
 		conn = await pool.getConnection();
 		await conn.beginTransaction();
 		const [result] = await conn.execute(
-			"INSERT INTO orders (full_name, phone, address, total) VALUES (?, ?, ?, ?)",
-			[name, phone, address, total]
+			"INSERT INTO orders (full_name, phone, address, total, user_id) VALUES (?, ?, ?, ?, ?)",
+			[name, phone, address, total, req.user.id]
 		);
 		for (const line of lines) {
 			await conn.execute(
@@ -105,4 +240,7 @@ app.post("/api/contact", async (req, res) => {
 
 // Railway sets PORT automatically
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log("RAN Clothing running on port " + PORT));
+app.listen(PORT, () => {
+	console.log("RAN Clothing running on port " + PORT);
+	seedAdmin();
+});
