@@ -22,42 +22,23 @@
 	</header>
 
 	<main>
-		<section class="page">
-			<h1 id="auth-title">Login</h1>
+		<section class="page" style="max-width: 520px;">
+			<h1>Login</h1>
 			<p>Customers and admins log in here. You need an account to place an order.</p>
 
-			<form id="login-form">
-				<label for="login-email">Email</label>
-				<input type="email" id="login-email" required>
+			<form>
+				<label for="email">Email</label>
+				<input type="email" id="email" autocomplete="email" required>
 
-				<label for="login-password">Password</label>
-				<input type="password" id="login-password" required>
-
-				<p class="auth-message" role="alert" style="color: var(--glow-2); margin: 0;"></p>
-
-				<div>
-					<button type="submit">Login</button>
-					<button type="button" class="btn-secondary" id="show-register">Create an account</button>
-				</div>
-			</form>
-
-			<form id="register-form" hidden>
-				<label for="reg-name">Full name</label>
-				<input type="text" id="reg-name" required>
-
-				<label for="reg-email">Email</label>
-				<input type="email" id="reg-email" required>
-
-				<label for="reg-password">Password (at least 8 characters)</label>
-				<input type="password" id="reg-password" minlength="8" required>
+				<label for="password">Password</label>
+				<input type="password" id="password" autocomplete="current-password" required>
 
 				<p class="auth-message" role="alert" style="color: var(--glow-2); margin: 0;"></p>
 
-				<div>
-					<button type="submit">Register</button>
-					<button type="button" class="btn-secondary" id="show-login">I already have an account</button>
-				</div>
+				<button type="submit">Login</button>
 			</form>
+
+			<p style="margin-top: 1.25rem;">New here? <a id="other-link" href="register.html">Create an account</a></p>
 		</section>
 	</main>
 
@@ -67,35 +48,31 @@
 
 	<script src="Auth.js"></script>
 	<script>
-		var loginForm = document.getElementById("login-form");
-		var registerForm = document.getElementById("register-form");
-		var title = document.getElementById("auth-title");
-
-		function show(which) {
-			var isLogin = which === "login";
-			loginForm.hidden = !isLogin;
-			registerForm.hidden = isLogin;
-			title.textContent = isLogin ? "Login" : "Create an account";
-		}
-		document.getElementById("show-register").addEventListener("click", function () { show("register"); });
-		document.getElementById("show-login").addEventListener("click", function () { show("login"); });
-
 		// Only allow going back to one of our own pages, e.g. ?next=cart.html
+		var params = new URLSearchParams(window.location.search);
+		var next = params.get("next");
+		var safeNext = next && /^[a-z]+\.html$/i.test(next) ? next : "";
+
 		function nextPage(role) {
-			var next = new URLSearchParams(window.location.search).get("next");
 			if (role === "admin") { return "admin.html"; }
-			return next && /^[a-z]+\.html$/i.test(next) ? next : "product.html";
+			return safeNext || "product.html";
 		}
 
-		function send(form, url, body) {
-			var msg = form.querySelector(".auth-message");
-			var btn = form.querySelector('button[type="submit"]');
+		var otherLink = document.getElementById("other-link");
+		if (safeNext) { otherLink.href += "?next=" + safeNext; }
+
+		var form = document.querySelector("form");
+		var msg = form.querySelector(".auth-message");
+		var btn = form.querySelector('button[type="submit"]');
+
+		form.addEventListener("submit", function (e) {
+			e.preventDefault();
 			btn.disabled = true;
 			msg.textContent = "Please wait...";
-			fetch(url, {
+			fetch("/api/login", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(body)
+				body: JSON.stringify({ email: document.getElementById("email").value, password: document.getElementById("password").value })
 			})
 				.then(function (res) {
 					return res.json().then(function (data) {
@@ -105,23 +82,6 @@
 				})
 				.then(function (data) { window.location.href = nextPage(data.role); })
 				.catch(function (err) { msg.textContent = err.message; btn.disabled = false; });
-		}
-
-		loginForm.addEventListener("submit", function (e) {
-			e.preventDefault();
-			send(loginForm, "/api/login", {
-				email: document.getElementById("login-email").value,
-				password: document.getElementById("login-password").value
-			});
-		});
-
-		registerForm.addEventListener("submit", function (e) {
-			e.preventDefault();
-			send(registerForm, "/api/register", {
-				name: document.getElementById("reg-name").value,
-				email: document.getElementById("reg-email").value,
-				password: document.getElementById("reg-password").value
-			});
 		});
 	</script>
 
