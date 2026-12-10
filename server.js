@@ -69,23 +69,36 @@ function requireAdmin(req, res, next) {
 	next();
 }
 
-// Create the admin account from env vars the first time the server starts
+// Keep the admin account in sync with the ADMIN_EMAIL / ADMIN_PASSWORD variables.
+// Runs at every start: creates the admin, or fixes its password/role if they changed.
 async function seedAdmin() {
-	const email = process.env.ADMIN_EMAIL;
-	const password = process.env.ADMIN_PASSWORD;
-	if (!email || !password) { return; }
+	const email = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+	const password = process.env.ADMIN_PASSWORD || "";
+	if (!email || !password) {
+		console.warn("ADMIN_EMAIL or ADMIN_PASSWORD is not set, so no admin account was created.");
+		return;
+	}
 	try {
-		const [rows] = await pool.execute("SELECT id FROM users WHERE role = 'admin' LIMIT 1");
+		const [rows] = await pool.execute("SELECT id, password_hash, role FROM users WHERE email = ?", [email]);
 		if (rows.length === 0) {
 			const hash = await bcrypt.hash(password, 10);
 			await pool.execute(
 				"INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, 'admin')",
-				["Admin", email.toLowerCase(), hash]
+				["Admin", email, hash]
 			);
 			console.log("Admin account created for " + email);
+		} else {
+			const same = await bcrypt.compare(password, rows[0].password_hash);
+			if (!same || rows[0].role !== "admin") {
+				const hash = await bcrypt.hash(password, 10);
+				await pool.execute("UPDATE users SET password_hash = ?, role = 'admin' WHERE id = ?", [hash, rows[0].id]);
+				console.log("Admin account updated for " + email);
+			} else {
+				console.log("Admin account OK for " + email);
+			}
 		}
 	} catch (err) {
-		console.error("Could not seed admin (did you run schema_auth.sql?):", err.message);
+		console.error("Could not set up the admin account (is the users table created?):", err.message);
 	}
 }
 
