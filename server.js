@@ -55,8 +55,9 @@ app.post("/api/orders", async (req, res) => {
 		return res.status(400).json({ error: "Your cart is empty." });
 	}
 
-	const conn = await pool.getConnection();
+	let conn;
 	try {
+		conn = await pool.getConnection();
 		await conn.beginTransaction();
 		const [result] = await conn.execute(
 			"INSERT INTO orders (full_name, phone, address, total) VALUES (?, ?, ?, ?)",
@@ -71,11 +72,11 @@ app.post("/api/orders", async (req, res) => {
 		await conn.commit();
 		res.json({ orderId: result.insertId, total });
 	} catch (err) {
-		await conn.rollback();
+		if (conn) { await conn.rollback().catch(() => {}); }
 		console.error("Order failed:", err);
 		res.status(500).json({ error: "Could not place your order. Please try again." });
 	} finally {
-		conn.release();
+		if (conn) { conn.release(); }
 	}
 });
 
